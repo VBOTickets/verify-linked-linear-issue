@@ -1,0 +1,55 @@
+name: "Verify Linked Linear Issue"
+description: "Verifies a pull request references a Linear issue (e.g. ENG-123) in its title, body, branch name, or comments, optionally confirming the issue exists via the Linear API."
+branding:
+  icon: "link"
+  color: "blue"
+
+inputs:
+  github-token:
+    description: "Token used to fetch PR data and comments when the triggering event's payload doesn't already contain them."
+    required: false
+    default: ${{ github.token }}
+  pull-request-number:
+    description: "PR number to check. Defaults to the number from the triggering pull_request event; required if triggered by a non-pull_request event."
+    required: false
+    default: ${{ github.event.pull_request.number }}
+  linear-api-key:
+    description: "Linear API key used to confirm the matched issue actually exists. Pass via a secret. If omitted, only pattern-matching is performed."
+    required: false
+    default: ""
+  search-in:
+    description: "Comma-separated PR fields to search, in priority order (first match wins). Any of: title, body, branch, comments."
+    required: false
+    default: "title,body,branch,comments"
+  team-keys:
+    description: "Optional comma-separated allow-list of Linear team-key prefixes (e.g. ENG,DATA). When set, only these keys are matched and the built-in false-positive denylist is bypassed."
+    required: false
+    default: ""
+  min-team-key-length:
+    description: "Minimum letters required in a team-key prefix when team-keys is not set."
+    required: false
+    default: "2"
+  fail-if-not-found:
+    description: "Fail the action if no Linear issue reference is found in any searched field."
+    required: false
+    default: "true"
+  fail-on-verification-error:
+    description: "Fail the action if the Linear API call itself errors (network/auth/rate-limit). An issue confirmed not to exist always fails regardless of this setting."
+    required: false
+    default: "false"
+
+outputs:
+  found:
+    description: "true/false — whether an identifier-shaped match was found."
+  issue-id:
+    description: "The matched Linear issue identifier (e.g. ENG-123), or empty string."
+  source:
+    description: "Which field the match came from: title, body, branch, or comments."
+  verified:
+    description: "true/false — whether the identifier was confirmed to exist via the Linear API. Always false when linear-api-key is not provided."
+  issue-url:
+    description: "The Linear issue's URL. Only populated when verification succeeds."
+
+runs:
+  using: "node20"
+  main: "dist/index.js"

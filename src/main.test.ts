@@ -1,0 +1,267 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const core = vi.hoisted(() => ({
+	getInput: vi.fn(),
+	setOutput: vi.fn(),
+	setFailed: vi.fn(),
+	warning: vi.fn(),
+	info: vi.fn(),
+	debug: vi.fn(),
+	setSecret: vi.fn(),
+}));
+vi.mock("@actions/core", () => core);
+
+const githubState = vi.hoisted(() => ({
+	context: {
+		repo: { owner: "acme", repo: "widgets" },
+		payload: {} as Record<string, unknown>,
+	},
+	getOctokit: vi.fn(),
+}));
+vi.mock("@actions/github", () => githubState);
+
+const linearClientCtor = vi.hoisted(() => vi.fn());
+vi.mock("@linear/sdk", () => ({ LinearClient: linearClientCtor }));
+
+const extractLinearIssueMock = vi.hoisted(() => vi.fn());
+vi.mock("./extract-issue", () => ({
+	extractLinearIssue: extractLinearIssueMock,
+}));
+
+class FakeLinearApiError extends Error {
+	kind: string;
+	constructor(kind: string, message: string) {
+		super(message);
+		this.kind = kind;
+	}
+}
+const verifyLinearIssueMock = vi.hoisted(() => vi.fn());
+vi.mock("./linear-client", () => ({
+	verifyLinearIssue: verifyLinearIssueMock,
+	LinearApiError: FakeLinearApiError,
+}));
+
+const { run } = await import("./main");
+
+const DEFAULT_INPUTS: Record<string, string> = {
+	"github-token": "token-123",
+	"pull-request-number": "",
+	"linear-api-key": "",
+	"search-in": "",
+	"team-keys": "",
+	"min-team-key-length": "",
+	"fail-if-not-found": "",
+	"fail-on-verification-error": "",
+};
+
+function setInputs(overrides: Record<string, string> = {}) {
+	const merged = { ...DEFAULT_INPUTS, ...overrides };
+	core.getInput.mockImplementation((name: string) => merged[name] ?? "");
+}
+
+function fakeOctokit() {
+	return {
+		rest: {
+			pulls: { get: vi.fn() },
+			issues: { listComments: vi.fn() },
+		},
+		paginate: vi.fn().mockResolvedValue([]),
+	};
+}
+
+function outputCalls(name: string) {
+	return core.setOutput.mock.calls
+		.filter((call) => call[0] === name)
+		.map((call) => call[1]);
+}
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	setInputs();
+	githubState.context.payload = {
+		pull_request: {
+			title: "default title",
+			body: "default body",
+			head: { ref: "default-branch" },
+			number: 42,
+		},
+	};
+	githubState.getOctokit.mockReturnValue(fakeOctokit());
+	extractLinearIssueMock.mockReturnValue({ found: false });
+});
+
+describe("run", () => {
+	it("succeeds without verification when found and no linear-api-key is set", async () => {
+		extractLinearIssueMock.mockReturnValue({
+			found: true,
+			issueId: "ENG-1",
+			source: "title",
+		});
+
+		await run();
+
+		expect(core.setFailed).not.toHaveBeenCalled();
+		expect(outputCalls("found")).toEqual([true]);
+		expect(outputCalls("issue-id")).toEqual(["ENG-1"]);
+		expect(outputCalls("source")).toEqual(["title"]);
+		expect(outputCalls("verified")).toEqual([false]);
+		expect(verifyLinearIssueMock).not.toHaveBeenCalled();
+	});
+
+	it("fails when not found and fail-if-not-found is true (default)", async () => {
+		extractLinearIssueMock.mockReturnValue({ found: false });
+
+		await run();
+
+		expect(core.setFailed).toHaveBeenCalledTimes(1);
+		expect(core.setFailed.mock.calls[0][0]).toMatch(
+			/No Linear issue reference found/,
+		);
+	});
+
+	it("only warns when not found and fail-if-not-found is false", async () => {
+		setInputs({ "fail-if-not-found": "false" });
+		extractLinearIssueMock.mockReturnValue({ found: false });
+
+		await run();
+
+		expect(core.setFailed).not.toHaveBeenCalled();
+		expect(core.warning).toHaveBeenCalledTimes(1);
+	});
+
+	it("verifies via the Linear API and reports success", async () => {
+		setInputs({ "linear-api-key": "lin_api_test" });
+		extractLinearIssueMock.mockReturnValue({
+			found: true,
+			issueId: "ENG-1",
+			source: "title",
+		});
+		verifyLinearIssueMock.mockResolvedValue({
+			exists: true,
+			title: "Fix login bug",
+			url: "https://linear.app/acme/issue/ENG-1/fix-login-bug",
+		});
+
+		await run();
+
+		expect(core.setFailed).not.toHaveBeenCalled();
+		expect(core.setSecret).toHaveBeenCalledWith("lin_api_test");
+		expect(linearClientCtor).toHaveBeenCalledWith({ apiKey: "lin_api_test" });
+		expect(outputCalls("verified")).toEqual([false, true]);
+		expect(outputCalls("issue-url")).toEqual([
+			"",
+			"https://linear.app/acme/issue/ENG-1/fix-login-bug",
+		]);
+	});
+
+	it("fails when the matched issue is confirmed not to exist", async () => {
+		setInputs({ "linear-api-key": "lin_api_test" });
+		extractLinearIssueMock.mockReturnValue({
+			found: true,
+			issueId: "ENG-1",
+			source: "title",
+		});
+		verifyLinearIssueMock.mockResolvedValue({ exists: false });
+
+		await run();
+
+		expect(core.setFailed).toHaveBeenCalledTimes(1);
+		expect(core.setFailed.mock.calls[0][0]).toMatch(/does not exist in Linear/);
+	});
+
+	it("warns (not fails) on a verification error by default", async () => {
+		setInputs({ "linear-api-key": "lin_api_test" });
+		extractLinearIssueMock.mockReturnValue({
+			found: true,
+			issueId: "ENG-1",
+			source: "title",
+		});
+		verifyLinearIssueMock.mockRejectedValue(
+			new FakeLinearApiError("network", "offline"),
+		);
+
+		await run();
+
+		expect(core.setFailed).not.toHaveBeenCalled();
+		expect(core.warning).toHaveBeenCalledTimes(1);
+	});
+
+	it("fails on a verification error when fail-on-verification-error is true", async () => {
+		setInputs({
+			"linear-api-key": "lin_api_test",
+			"fail-on-verification-error": "true",
+		});
+		extractLinearIssueMock.mockReturnValue({
+			found: true,
+			issueId: "ENG-1",
+			source: "title",
+		});
+		verifyLinearIssueMock.mockRejectedValue(
+			new FakeLinearApiError("network", "offline"),
+		);
+
+		await run();
+
+		expect(core.setFailed).toHaveBeenCalledTimes(1);
+	});
+
+	it("falls back to the REST API when no pull_request payload is present", async () => {
+		githubState.context.payload = {};
+		setInputs({ "pull-request-number": "77" });
+		const octokit = fakeOctokit();
+		octokit.rest.pulls.get.mockResolvedValue({
+			data: { title: "ENG-9 fix", body: "desc", head: { ref: "eng-9" } },
+		});
+		githubState.getOctokit.mockReturnValue(octokit);
+		extractLinearIssueMock.mockReturnValue({
+			found: true,
+			issueId: "ENG-9",
+			source: "title",
+		});
+
+		await run();
+
+		expect(octokit.rest.pulls.get).toHaveBeenCalledWith({
+			owner: "acme",
+			repo: "widgets",
+			pull_number: 77,
+		});
+		expect(core.setFailed).not.toHaveBeenCalled();
+	});
+
+	it("fails gracefully when no pull request can be resolved", async () => {
+		githubState.context.payload = {};
+
+		await run();
+
+		expect(core.setFailed).toHaveBeenCalledTimes(1);
+		expect(core.setFailed.mock.calls[0][0]).toMatch(/No pull request found/);
+		expect(extractLinearIssueMock).not.toHaveBeenCalled();
+	});
+
+	it("fetches PR comments only when comments is in search-in", async () => {
+		const octokit = fakeOctokit();
+		githubState.getOctokit.mockReturnValue(octokit);
+		extractLinearIssueMock.mockReturnValue({
+			found: true,
+			issueId: "ENG-1",
+			source: "title",
+		});
+
+		setInputs({ "search-in": "title,comments" });
+		await run();
+		expect(octokit.paginate).toHaveBeenCalledWith(
+			octokit.rest.issues.listComments,
+			expect.objectContaining({
+				owner: "acme",
+				repo: "widgets",
+				issue_number: 42,
+			}),
+		);
+
+		octokit.paginate.mockClear();
+		setInputs({ "search-in": "title,body" });
+		await run();
+		expect(octokit.paginate).not.toHaveBeenCalled();
+	});
+});

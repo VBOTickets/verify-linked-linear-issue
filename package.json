@@ -1,0 +1,39 @@
+{
+	"name": "verify-linked-linear-issue",
+	"version": "0.0.1",
+	"description": "GitHub Action that verifies a pull request references a Linear issue",
+	"private": true,
+	"main": "dist/index.js",
+	"scripts": {
+		"build": "ncc build src/index.ts -o dist --license licenses.txt",
+		"typecheck": "tsc --noEmit",
+		"lint": "biome check .",
+		"lint:fix": "biome check --write .",
+		"test": "vitest run",
+		"test:watch": "vitest",
+		"all": "pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build"
+	},
+	"keywords": [],
+	"author": "",
+	"license": "ISC",
+	"devEngines": {
+		"packageManager": {
+			"name": "pnpm",
+			"version": "^11.9.0",
+			"onFail": "download"
+		}
+	},
+	"type": "module",
+	"dependencies": {
+		"@actions/core": "^3.0.1",
+		"@actions/github": "^9.1.1",
+		"@linear/sdk": "^88.1.0"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.5.3",
+		"@types/node": "^26.1.1",
+		"@vercel/ncc": "^0.44.1",
+		"typescript": "^5.9.3",
+		"vitest": "^4.1.10"
+	}
+}

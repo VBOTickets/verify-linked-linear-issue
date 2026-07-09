@@ -1,2 +1,86 @@
 # Verify Linked Linear Issue
 
+A GitHub Action that fails a pull request check when the PR doesn't reference a
+[Linear](https://linear.app) issue (e.g. `ENG-123`). It looks for the identifier in the
+PR's title, body, branch name, and comments, and can optionally confirm the issue
+actually exists via the Linear API.
+
+## Usage
+
+```yaml
+name: Verify Linked Linear Issue
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: read
+  issues: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: VBOTickets/verify-linked-linear-issue@v1
+        with:
+          github-token: ${{ github.token }}
+          # Optional: confirms the matched issue actually exists in Linear.
+          linear-api-key: ${{ secrets.LINEAR_API_KEY }}
+```
+
+`pull-requests: read` and `issues: read` are only needed for the fallback API calls
+(fetching PR data on non-`pull_request` triggers, and listing PR comments when
+`comments` is included in `search-in`); the common case of a `pull_request`-triggered
+run with `search-in` limited to `title,body,branch` needs no extra permissions.
+
+## Inputs
+
+| Name | Default | Description |
+| --- | --- | --- |
+| `github-token` | `${{ github.token }}` | Token used to fetch PR data and comments when the triggering event's payload doesn't already contain them. |
+| `pull-request-number` | `${{ github.event.pull_request.number }}` | PR number to check. Required if triggered by a non-`pull_request` event. |
+| `linear-api-key` | `""` | Linear API key. When set, the matched issue is confirmed to exist via the Linear API. Pass via a secret. |
+| `search-in` | `title,body,branch,comments` | Comma-separated PR fields to search, in priority order (first match wins). |
+| `team-keys` | `""` | Comma-separated allow-list of Linear team-key prefixes (e.g. `ENG,DATA`). Recommended for precision — see [False positives](#false-positives) below. |
+| `min-team-key-length` | `2` | Minimum letters in a team-key prefix when `team-keys` isn't set. |
+| `fail-if-not-found` | `true` | Fail the action if no Linear issue reference is found. |
+| `fail-on-verification-error` | `false` | Fail the action if the Linear API call itself errors (network/auth/rate-limit). An issue confirmed not to exist always fails regardless of this setting. |
+
+## Outputs
+
+| Name | Description |
+| --- | --- |
+| `found` | `true`/`false` — whether an identifier-shaped match was found. |
+| `issue-id` | The matched Linear issue identifier (e.g. `ENG-123`), or empty string. |
+| `source` | Which field the match came from: `title`, `body`, `branch`, or `comments`. |
+| `verified` | `true`/`false` — whether the identifier was confirmed to exist via the Linear API. Always `false` when `linear-api-key` isn't provided. |
+| `issue-url` | The Linear issue's URL. Only populated when verification succeeds. |
+
+## False positives
+
+The identifier pattern (`ENG-123`-shaped) also matches structurally similar non-Linear
+tokens such as `ISO-8601`, `UTC-8`, or `CVE-2024`. A small built-in denylist (`ISO`,
+`RFC`, `UTC`, `CVE`, `GPT`, `HTTP`) filters out the common cases, but setting `team-keys`
+to your workspace's real team keys is the most precise option and bypasses the denylist
+entirely.
+
+## Development
+
+```sh
+pnpm install
+pnpm run typecheck
+pnpm run lint
+pnpm run test
+pnpm run build   # bundles src/ into dist/index.js via @vercel/ncc
+```
+
+`dist/` is committed (GitHub Actions runs the bundled JS directly, with no install
+step), so after any source change run `pnpm run build` and commit the updated `dist/`.
+CI fails the build if `dist/` doesn't match a fresh build of the current source.
+
+This repo dogfoods itself: `.github/workflows/self-check.yml` runs the action (via
+`uses: ./`) against this repo's own pull requests. Live Linear API verification in
+that workflow requires a `LINEAR_API_KEY` repository secret; without it, the
+self-check still runs in pattern-matching-only mode.
