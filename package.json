@@ -18,8 +18,12 @@
 		"all": "pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build"
 	},
 	"keywords": [],
-	"author": "",
-	"license": "ISC",
+	"author": {
+		"name": "Gabriel Hogan",
+		"email": "gabriel@vbotickets.com",
+		"url": "https://github.com/gabrielhogan"
+	},
+	"license": "GPL-3.0-only",
 	"devEngines": {
 		"packageManager": {
 			"name": "pnpm",
