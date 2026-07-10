@@ -7,15 +7,23 @@
 	"scripts": {
 		"build": "ncc build src/index.ts -o dist --license licenses.txt",
 		"typecheck": "tsc --noEmit",
-		"lint": "biome check .",
-		"lint:fix": "biome check --write .",
+		"format": "biome format",
+		"format:fix": "biome format --write",
+		"lint": "biome lint",
+		"lint:fix": "biome lint --fix",
+		"check": "biome check",
+		"check:fix": "biome check --fix",
 		"test": "vitest run",
 		"test:watch": "vitest",
 		"all": "pnpm run typecheck && pnpm run lint && pnpm run test && pnpm run build"
 	},
 	"keywords": [],
-	"author": "",
-	"license": "ISC",
+	"author": {
+		"name": "Gabriel Hogan",
+		"email": "gabriel@vbotickets.com",
+		"url": "https://github.com/gabrielhogan"
+	},
+	"license": "GPL-3.0-only",
 	"devEngines": {
 		"packageManager": {
 			"name": "pnpm",
