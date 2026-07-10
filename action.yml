@@ -10,9 +10,9 @@ inputs:
     required: false
     default: ${{ github.token }}
   pull-request-number:
-    description: "PR number to check. Defaults to the number from the triggering pull_request event; required if triggered by a non-pull_request event."
+    description: "PR number to check. By default the action resolves this itself from the triggering event (pull_request or issue_comment); only set this to override that for other trigger types."
     required: false
-    default: ${{ github.event.pull_request.number }}
+    default: ""
   linear-api-key:
     description: "Linear API key used to confirm the matched issue actually exists. Pass via a secret. If omitted, only pattern-matching is performed."
     required: false
@@ -37,6 +37,10 @@ inputs:
     description: "Fail the action if the Linear API call itself errors (network/auth/rate-limit). An issue confirmed not to exist always fails regardless of this setting."
     required: false
     default: "false"
+  comment-on-failure:
+    description: "Post a PR comment explaining why the check failed (no issue found, or the matched issue doesn't exist in Linear). Uses a hidden marker to find and update its own prior comment instead of posting a new one each run, and removes it once the issue is found/verified. Requires pull-requests: write."
+    required: false
+    default: "true"
 
 outputs:
   found:

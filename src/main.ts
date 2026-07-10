@@ -1,6 +1,13 @@
 import * as core from "@actions/core";
 import * as github from "@actions/github";
 import { LinearClient } from "@linear/sdk";
+import {
+	buildNotExistMessage,
+	buildNotFoundMessage,
+	deleteMarkerCommentIfExists,
+	isOwnMarkerComment,
+	upsertFailureComment,
+} from "./comment";
 import { extractLinearIssue } from "./extract-issue";
 import { parseInputs } from "./inputs";
 import { LinearApiError, verifyLinearIssue } from "./linear-client";
@@ -25,18 +32,24 @@ async function resolvePullRequestData(
 		body = eventPullRequest.body ?? "";
 		branch = eventPullRequest.head?.ref ?? "";
 		number = eventPullRequest.number;
-	} else if (inputs.pullRequestNumber) {
+	} else {
+		// Not a pull_request event (e.g. issue_comment) — resolve the PR number from
+		// the explicit input if given, otherwise from the triggering event itself via
+		// @actions/github's own context.issue helper (works for issue_comment too).
+		const pullRequestNumber =
+			inputs.pullRequestNumber ?? github.context.issue.number;
+		if (!pullRequestNumber) {
+			return null;
+		}
 		const response = await octokit.rest.pulls.get({
 			owner,
 			repo,
-			pull_number: inputs.pullRequestNumber,
+			pull_number: pullRequestNumber,
 		});
 		title = response.data.title ?? "";
 		body = response.data.body ?? "";
 		branch = response.data.head.ref ?? "";
-		number = inputs.pullRequestNumber;
-	} else {
-		return null;
+		number = pullRequestNumber;
 	}
 
 	let comments: string[] = [];
@@ -53,11 +66,22 @@ async function resolvePullRequestData(
 		comments = commentList.map((comment) => comment.body ?? "");
 	}
 
-	return { title, body, branch, comments };
+	return { number, title, body, branch, comments };
 }
 
 export async function run(): Promise<void> {
 	try {
+		if (github.context.eventName === "issue_comment") {
+			if (!github.context.payload.issue?.pull_request) {
+				core.info("Skipping: issue_comment event is not on a pull request.");
+				return;
+			}
+			if (isOwnMarkerComment(github.context.payload.comment?.body)) {
+				core.info("Skipping: triggered by this action's own comment.");
+				return;
+			}
+		}
+
 		const inputs = parseInputs({
 			githubToken: core.getInput("github-token"),
 			pullRequestNumber: core.getInput("pull-request-number"),
@@ -67,6 +91,7 @@ export async function run(): Promise<void> {
 			minTeamKeyLength: core.getInput("min-team-key-length"),
 			failIfNotFound: core.getInput("fail-if-not-found"),
 			failOnVerificationError: core.getInput("fail-on-verification-error"),
+			commentOnFailure: core.getInput("comment-on-failure"),
 		});
 
 		if (inputs.linearApiKey) {
@@ -82,6 +107,23 @@ export async function run(): Promise<void> {
 			);
 			return;
 		}
+
+		const commentTarget = {
+			...github.context.repo,
+			issueNumber: pullRequest.number,
+		};
+		const safeComment = async (action: () => Promise<void>): Promise<void> => {
+			if (!inputs.commentOnFailure) {
+				return;
+			}
+			try {
+				await action();
+			} catch (error) {
+				core.warning(
+					`Failed to update PR comment: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
+		};
 
 		const extraction = extractLinearIssue(pullRequest, {
 			searchIn: inputs.searchIn,
@@ -103,6 +145,9 @@ export async function run(): Promise<void> {
 			} else {
 				core.warning(message);
 			}
+			await safeComment(() =>
+				upsertFailureComment(octokit, commentTarget, buildNotFoundMessage()),
+			);
 			return;
 		}
 
@@ -113,6 +158,9 @@ export async function run(): Promise<void> {
 		);
 
 		if (!inputs.linearApiKey) {
+			await safeComment(() =>
+				deleteMarkerCommentIfExists(octokit, commentTarget),
+			);
 			return;
 		}
 
@@ -127,12 +175,22 @@ export async function run(): Promise<void> {
 				core.setFailed(
 					`Linear issue ${extraction.issueId} was matched in the pull request's ${extraction.source} but does not exist in Linear.`,
 				);
+				await safeComment(() =>
+					upsertFailureComment(
+						octokit,
+						commentTarget,
+						buildNotExistMessage(extraction.issueId, extraction.source),
+					),
+				);
 				return;
 			}
 			core.setOutput("verified", true);
 			core.setOutput("issue-url", verification.url ?? "");
 			core.info(
 				`Verified Linear issue ${extraction.issueId}: ${verification.title ?? ""}`,
+			);
+			await safeComment(() =>
+				deleteMarkerCommentIfExists(octokit, commentTarget),
 			);
 		} catch (error) {
 			if (error instanceof LinearApiError) {

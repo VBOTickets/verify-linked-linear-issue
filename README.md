@@ -13,10 +13,12 @@ name: Verify Linked Linear Issue
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
-  pull-requests: read
+  pull-requests: write
   issues: read
 
 jobs:
@@ -30,10 +32,24 @@ jobs:
           linear-api-key: ${{ secrets.LINEAR_API_KEY }}
 ```
 
-`pull-requests: read` and `issues: read` are only needed for the fallback API calls
-(fetching PR data on non-`pull_request` triggers, and listing PR comments when
-`comments` is included in `search-in`); the common case of a `pull_request`-triggered
-run with `search-in` limited to `title,body,branch` needs no extra permissions.
+No checkout step is needed — the action never reads repository files, only PR
+metadata via the API.
+
+The `issue_comment` trigger matters because linking an issue from *inside* Linear (as
+opposed to putting the identifier in the PR title/body/branch) only adds a linkback
+comment to the PR — it doesn't change the title, body, or branch, and doesn't fire a
+`pull_request` event. Without also listening for `issue_comment`, the check just sits
+at whatever result it had from the PR's last `pull_request`-triggered run until
+something else (a new commit, a title edit) happens to rerun it. `issue_comment` also
+fires for comments on plain issues and for this action's own comments — no workflow-level
+guard is needed for that, the action detects and skips both cases itself.
+
+`pull-requests: write` is needed by default for the PR comment feature (see below) and
+for the fallback `pulls.get` call on non-`pull_request` triggers; downgrade it to
+`pull-requests: read` if you set `comment-on-failure: false`. `issues: read` is only
+needed to list PR comments when `comments` is included in `search-in`. The common case
+of a `pull_request`-triggered run with `search-in` limited to `title,body,branch` and
+`comment-on-failure: false` needs no extra permissions at all.
 
 ## Inputs
 
@@ -47,6 +63,7 @@ run with `search-in` limited to `title,body,branch` needs no extra permissions.
 | `min-team-key-length` | `2` | Minimum letters in a team-key prefix when `team-keys` isn't set. |
 | `fail-if-not-found` | `true` | Fail the action if no Linear issue reference is found. |
 | `fail-on-verification-error` | `false` | Fail the action if the Linear API call itself errors (network/auth/rate-limit). An issue confirmed not to exist always fails regardless of this setting. |
+| `comment-on-failure` | `true` | Post a PR comment explaining why the check failed. See [PR comments](#pr-comments) below. |
 
 ## Outputs
 
@@ -57,6 +74,17 @@ run with `search-in` limited to `title,body,branch` needs no extra permissions.
 | `source` | Which field the match came from: `title`, `body`, `branch`, or `comments`. |
 | `verified` | `true`/`false` — whether the identifier was confirmed to exist via the Linear API. Always `false` when `linear-api-key` isn't provided. |
 | `issue-url` | The Linear issue's URL. Only populated when verification succeeds. |
+
+## PR comments
+
+When `comment-on-failure` is enabled (the default), the action leaves a comment on the
+PR explaining why the check failed — either no Linear issue reference was found, or
+the matched identifier doesn't correspond to a real Linear issue — along with a
+concrete suggestion for how to fix it. The comment carries a hidden marker so later
+runs update that same comment instead of piling up a new one on every push, and it's
+automatically deleted once the issue is found (and verified, if `linear-api-key` is
+set). A failure to post or delete the comment (e.g. missing `pull-requests: write`)
+never affects the check's actual pass/fail result — it's only ever logged as a warning.
 
 ## False positives
 
@@ -80,7 +108,7 @@ pnpm run build   # bundles src/ into dist/index.js via @vercel/ncc
 step), so after any source change run `pnpm run build` and commit the updated `dist/`.
 CI fails the build if `dist/` doesn't match a fresh build of the current source.
 
-This repo dogfoods itself: `.github/workflows/self-check.yml` runs the action (via
+This repo dogfoods itself: `.github/workflows/verify-linear.yml` runs the action (via
 `uses: ./`) against this repo's own pull requests. Live Linear API verification in
 that workflow requires a `LINEAR_API_KEY` repository secret; without it, the
 self-check still runs in pattern-matching-only mode.
