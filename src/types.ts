@@ -8,6 +8,7 @@ export const ALL_SOURCES: readonly Source[] = [
 ];
 
 export interface PullRequestData {
+	number: number;
 	title: string;
 	body: string;
 	branch: string;
@@ -33,4 +34,5 @@ export interface ActionInputs {
 	minTeamKeyLength: number;
 	failIfNotFound: boolean;
 	failOnVerificationError: boolean;
+	commentOnFailure: boolean;
 }

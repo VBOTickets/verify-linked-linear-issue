@@ -148911,6 +148911,64 @@ const LinearWebhooks = (/* unused pure expression or super */ null && (LinearWeb
 //#endregion
 
 //# sourceMappingURL=index.mjs.map
+;// CONCATENATED MODULE: ./src/comment.ts
+const MARKER = "<!-- verify-linked-linear-issue -->";
+async function findMarkerComment(octokit, target) {
+    const comments = await octokit.paginate(octokit.rest.issues.listComments, {
+        owner: target.owner,
+        repo: target.repo,
+        issue_number: target.issueNumber,
+        per_page: 100,
+    });
+    return comments.find((comment) => comment.body?.includes(MARKER)) ?? null;
+}
+function buildNotFoundMessage() {
+    return [
+        "❌ **No linked Linear issue found**",
+        "",
+        "This pull request doesn't reference a Linear issue in its title, description, branch name, or comments.",
+        "",
+        "Add an identifier like `ENG-123` — for example in the title (`ENG-123: your PR title`) — or link the issue directly in Linear.",
+    ].join("\n");
+}
+function buildNotExistMessage(issueId, source) {
+    return [
+        "❌ **Linked Linear issue not found**",
+        "",
+        `\`${issueId}\` was matched in this pull request's ${source}, but no issue with that identifier exists in Linear. Double-check the identifier and update it if needed.`,
+    ].join("\n");
+}
+async function upsertFailureComment(octokit, target, message) {
+    const body = `${message}\n\n${MARKER}`;
+    const existing = await findMarkerComment(octokit, target);
+    if (existing) {
+        await octokit.rest.issues.updateComment({
+            owner: target.owner,
+            repo: target.repo,
+            comment_id: existing.id,
+            body,
+        });
+    }
+    else {
+        await octokit.rest.issues.createComment({
+            owner: target.owner,
+            repo: target.repo,
+            issue_number: target.issueNumber,
+            body,
+        });
+    }
+}
+async function deleteMarkerCommentIfExists(octokit, target) {
+    const existing = await findMarkerComment(octokit, target);
+    if (existing) {
+        await octokit.rest.issues.deleteComment({
+            owner: target.owner,
+            repo: target.repo,
+            comment_id: existing.id,
+        });
+    }
+}
+
 ;// CONCATENATED MODULE: ./src/extract-issue.ts
 /**
  * Structurally valid-looking non-Linear tokens (ISO-8601, UTC-8, CVE-2024, GPT-4, ...)
@@ -149023,6 +149081,7 @@ function parseInputs(raw) {
         minTeamKeyLength: parsePositiveInt(raw.minTeamKeyLength, 2),
         failIfNotFound: parseBoolean(raw.failIfNotFound, true),
         failOnVerificationError: parseBoolean(raw.failOnVerificationError, false),
+        commentOnFailure: parseBoolean(raw.commentOnFailure, true),
     };
 }
 
@@ -149115,6 +149174,7 @@ async function verifyLinearIssue(identifier, client) {
 
 
 
+
 async function resolvePullRequestData(octokit, inputs) {
     const { owner, repo } = github_context.repo;
     const eventPullRequest = github_context.payload.pull_request;
@@ -149152,7 +149212,7 @@ async function resolvePullRequestData(octokit, inputs) {
         });
         comments = commentList.map((comment) => comment.body ?? "");
     }
-    return { title, body, branch, comments };
+    return { number, title, body, branch, comments };
 }
 async function run() {
     try {
@@ -149165,6 +149225,7 @@ async function run() {
             minTeamKeyLength: getInput("min-team-key-length"),
             failIfNotFound: getInput("fail-if-not-found"),
             failOnVerificationError: getInput("fail-on-verification-error"),
+            commentOnFailure: getInput("comment-on-failure"),
         });
         if (inputs.linearApiKey) {
             core_setSecret(inputs.linearApiKey);
@@ -149175,6 +149236,21 @@ async function run() {
             setFailed("No pull request found: this action must run on a pull_request event, or pull-request-number must be provided.");
             return;
         }
+        const commentTarget = {
+            ...github_context.repo,
+            issueNumber: pullRequest.number,
+        };
+        const safeComment = async (action) => {
+            if (!inputs.commentOnFailure) {
+                return;
+            }
+            try {
+                await action();
+            }
+            catch (error) {
+                warning(`Failed to update PR comment: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        };
         const extraction = extractLinearIssue(pullRequest, {
             searchIn: inputs.searchIn,
             teamKeys: inputs.teamKeys,
@@ -149193,12 +149269,14 @@ async function run() {
             else {
                 warning(message);
             }
+            await safeComment(() => upsertFailureComment(octokit, commentTarget, buildNotFoundMessage()));
             return;
         }
         setOutput("issue-id", extraction.issueId);
         setOutput("source", extraction.source);
         info(`Found Linear issue reference ${extraction.issueId} in ${extraction.source}.`);
         if (!inputs.linearApiKey) {
+            await safeComment(() => deleteMarkerCommentIfExists(octokit, commentTarget));
             return;
         }
         const linearClient = new LinearClient({ apiKey: inputs.linearApiKey });
@@ -149206,11 +149284,13 @@ async function run() {
             const verification = await verifyLinearIssue(extraction.issueId, linearClient);
             if (!verification.exists) {
                 setFailed(`Linear issue ${extraction.issueId} was matched in the pull request's ${extraction.source} but does not exist in Linear.`);
+                await safeComment(() => upsertFailureComment(octokit, commentTarget, buildNotExistMessage(extraction.issueId, extraction.source)));
                 return;
             }
             setOutput("verified", true);
             setOutput("issue-url", verification.url ?? "");
             info(`Verified Linear issue ${extraction.issueId}: ${verification.title ?? ""}`);
+            await safeComment(() => deleteMarkerCommentIfExists(octokit, commentTarget));
         }
         catch (error) {
             if (error instanceof LinearApiError) {

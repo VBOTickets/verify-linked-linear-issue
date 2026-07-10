@@ -3,7 +3,14 @@ import { extractLinearIssue } from "./extract-issue";
 import type { ExtractOptions, PullRequestData } from "./types";
 
 function pr(overrides: Partial<PullRequestData> = {}): PullRequestData {
-	return { title: "", body: "", branch: "", comments: [], ...overrides };
+	return {
+		number: 1,
+		title: "",
+		body: "",
+		branch: "",
+		comments: [],
+		...overrides,
+	};
 }
 
 function options(overrides: Partial<ExtractOptions> = {}): ExtractOptions {

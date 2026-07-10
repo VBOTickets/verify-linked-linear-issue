@@ -10,6 +10,7 @@ export interface RawInputs {
 	minTeamKeyLength: string;
 	failIfNotFound: string;
 	failOnVerificationError: string;
+	commentOnFailure: string;
 }
 
 function parseCommaList(value: string): string[] {
@@ -51,5 +52,6 @@ export function parseInputs(raw: RawInputs): ActionInputs {
 		minTeamKeyLength: parsePositiveInt(raw.minTeamKeyLength, 2),
 		failIfNotFound: parseBoolean(raw.failIfNotFound, true),
 		failOnVerificationError: parseBoolean(raw.failOnVerificationError, false),
+		commentOnFailure: parseBoolean(raw.commentOnFailure, true),
 	};
 }
