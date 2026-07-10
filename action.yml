@@ -10,9 +10,9 @@ inputs:
     required: false
     default: ${{ github.token }}
   pull-request-number:
-    description: "PR number to check. Defaults to the number from the triggering pull_request event; required if triggered by a non-pull_request event."
+    description: "PR number to check. By default the action resolves this itself from the triggering event (pull_request or issue_comment); only set this to override that for other trigger types."
     required: false
-    default: ${{ github.event.pull_request.number }}
+    default: ""
   linear-api-key:
     description: "Linear API key used to confirm the matched issue actually exists. Pass via a secret. If omitted, only pattern-matching is performed."
     required: false

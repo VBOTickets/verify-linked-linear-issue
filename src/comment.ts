@@ -8,7 +8,12 @@ export interface CommentTarget {
 	issueNumber: number;
 }
 
-const MARKER = "<!-- verify-linked-linear-issue -->";
+export const MARKER = "<!-- verify-linked-linear-issue -->";
+
+/** True when `body` is a comment this action itself posted (carries its own marker). */
+export function isOwnMarkerComment(body: string | undefined | null): boolean {
+	return !!body?.includes(MARKER);
+}
 
 async function findMarkerComment(octokit: Octokit, target: CommentTarget) {
 	const comments = await octokit.paginate(octokit.rest.issues.listComments, {

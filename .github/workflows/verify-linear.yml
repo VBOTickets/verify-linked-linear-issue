@@ -3,6 +3,8 @@ name: Verify Linear (Self-Check)
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
@@ -10,12 +12,21 @@ permissions:
   issues: read
 
 jobs:
-  verify: 
+  verify:
     name: Pull Request Issue
     runs-on: ubuntu-latest
+    # issue_comment also fires for comments on plain issues (not just PRs); skip those
+    # so checkout below doesn't fail resolving a pull ref that doesn't exist. The
+    # action itself skips its own comments to avoid a redundant self-triggered rerun.
+    if: github.event_name == 'pull_request' || github.event.issue.pull_request != null
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          # issue_comment doesn't check out the PR by default (it checks out main) —
+          # only this local-path (`uses: ./`) dogfood setup needs this; consumers
+          # referencing a published release don't need a checkout step at all.
+          ref: ${{ github.event.pull_request.head.ref || format('refs/pull/{0}/head', github.event.issue.number) }}
 
       - name: Verify linked Linear issue
         uses: ./

@@ -4,6 +4,7 @@ import {
 	buildNotFoundMessage,
 	type CommentTarget,
 	deleteMarkerCommentIfExists,
+	isOwnMarkerComment,
 	upsertFailureComment,
 } from "./comment";
 
@@ -98,5 +99,22 @@ describe("message builders", () => {
 		const message = buildNotExistMessage("ENG-123", "title");
 		expect(message).toMatch(/ENG-123/);
 		expect(message).toMatch(/title/);
+	});
+});
+
+describe("isOwnMarkerComment", () => {
+	it("is true for a comment carrying the marker", () => {
+		expect(
+			isOwnMarkerComment("some message\n\n<!-- verify-linked-linear-issue -->"),
+		).toBe(true);
+	});
+
+	it("is false for an unrelated comment", () => {
+		expect(isOwnMarkerComment("just a regular comment")).toBe(false);
+	});
+
+	it("is false for undefined/null bodies", () => {
+		expect(isOwnMarkerComment(undefined)).toBe(false);
+		expect(isOwnMarkerComment(null)).toBe(false);
 	});
 });

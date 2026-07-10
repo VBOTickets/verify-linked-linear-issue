@@ -5,6 +5,7 @@ import {
 	buildNotExistMessage,
 	buildNotFoundMessage,
 	deleteMarkerCommentIfExists,
+	isOwnMarkerComment,
 	upsertFailureComment,
 } from "./comment";
 import { extractLinearIssue } from "./extract-issue";
@@ -31,18 +32,24 @@ async function resolvePullRequestData(
 		body = eventPullRequest.body ?? "";
 		branch = eventPullRequest.head?.ref ?? "";
 		number = eventPullRequest.number;
-	} else if (inputs.pullRequestNumber) {
+	} else {
+		// Not a pull_request event (e.g. issue_comment) — resolve the PR number from
+		// the explicit input if given, otherwise from the triggering event itself via
+		// @actions/github's own context.issue helper (works for issue_comment too).
+		const pullRequestNumber =
+			inputs.pullRequestNumber ?? github.context.issue.number;
+		if (!pullRequestNumber) {
+			return null;
+		}
 		const response = await octokit.rest.pulls.get({
 			owner,
 			repo,
-			pull_number: inputs.pullRequestNumber,
+			pull_number: pullRequestNumber,
 		});
 		title = response.data.title ?? "";
 		body = response.data.body ?? "";
 		branch = response.data.head.ref ?? "";
-		number = inputs.pullRequestNumber;
-	} else {
-		return null;
+		number = pullRequestNumber;
 	}
 
 	let comments: string[] = [];
@@ -64,6 +71,17 @@ async function resolvePullRequestData(
 
 export async function run(): Promise<void> {
 	try {
+		if (github.context.eventName === "issue_comment") {
+			if (!github.context.payload.issue?.pull_request) {
+				core.info("Skipping: issue_comment event is not on a pull request.");
+				return;
+			}
+			if (isOwnMarkerComment(github.context.payload.comment?.body)) {
+				core.info("Skipping: triggered by this action's own comment.");
+				return;
+			}
+		}
+
 		const inputs = parseInputs({
 			githubToken: core.getInput("github-token"),
 			pullRequestNumber: core.getInput("pull-request-number"),

@@ -148913,6 +148913,10 @@ const LinearWebhooks = (/* unused pure expression or super */ null && (LinearWeb
 //# sourceMappingURL=index.mjs.map
 ;// CONCATENATED MODULE: ./src/comment.ts
 const MARKER = "<!-- verify-linked-linear-issue -->";
+/** True when `body` is a comment this action itself posted (carries its own marker). */
+function isOwnMarkerComment(body) {
+    return !!body?.includes(MARKER);
+}
 async function findMarkerComment(octokit, target) {
     const comments = await octokit.paginate(octokit.rest.issues.listComments, {
         owner: target.owner,
@@ -149188,19 +149192,23 @@ async function resolvePullRequestData(octokit, inputs) {
         branch = eventPullRequest.head?.ref ?? "";
         number = eventPullRequest.number;
     }
-    else if (inputs.pullRequestNumber) {
+    else {
+        // Not a pull_request event (e.g. issue_comment) — resolve the PR number from
+        // the explicit input if given, otherwise from the triggering event itself via
+        // @actions/github's own context.issue helper (works for issue_comment too).
+        const pullRequestNumber = inputs.pullRequestNumber ?? github_context.issue.number;
+        if (!pullRequestNumber) {
+            return null;
+        }
         const response = await octokit.rest.pulls.get({
             owner,
             repo,
-            pull_number: inputs.pullRequestNumber,
+            pull_number: pullRequestNumber,
         });
         title = response.data.title ?? "";
         body = response.data.body ?? "";
         branch = response.data.head.ref ?? "";
-        number = inputs.pullRequestNumber;
-    }
-    else {
-        return null;
+        number = pullRequestNumber;
     }
     let comments = [];
     if (inputs.searchIn.includes("comments")) {
@@ -149216,6 +149224,16 @@ async function resolvePullRequestData(octokit, inputs) {
 }
 async function run() {
     try {
+        if (github_context.eventName === "issue_comment") {
+            if (!github_context.payload.issue?.pull_request) {
+                info("Skipping: issue_comment event is not on a pull request.");
+                return;
+            }
+            if (isOwnMarkerComment(github_context.payload.comment?.body)) {
+                info("Skipping: triggered by this action's own comment.");
+                return;
+            }
+        }
         const inputs = parseInputs({
             githubToken: getInput("github-token"),
             pullRequestNumber: getInput("pull-request-number"),

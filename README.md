@@ -13,6 +13,8 @@ name: Verify Linked Linear Issue
 on:
   pull_request:
     types: [opened, edited, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
@@ -29,6 +31,18 @@ jobs:
           # Optional: confirms the matched issue actually exists in Linear.
           linear-api-key: ${{ secrets.LINEAR_API_KEY }}
 ```
+
+No checkout step is needed — the action never reads repository files, only PR
+metadata via the API.
+
+The `issue_comment` trigger matters because linking an issue from *inside* Linear (as
+opposed to putting the identifier in the PR title/body/branch) only adds a linkback
+comment to the PR — it doesn't change the title, body, or branch, and doesn't fire a
+`pull_request` event. Without also listening for `issue_comment`, the check just sits
+at whatever result it had from the PR's last `pull_request`-triggered run until
+something else (a new commit, a title edit) happens to rerun it. `issue_comment` also
+fires for comments on plain issues and for this action's own comments — no workflow-level
+guard is needed for that, the action detects and skips both cases itself.
 
 `pull-requests: write` is needed by default for the PR comment feature (see below) and
 for the fallback `pulls.get` call on non-`pull_request` triggers; downgrade it to

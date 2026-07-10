@@ -15,6 +15,18 @@ const githubState = vi.hoisted(() => ({
 	context: {
 		repo: { owner: "acme", repo: "widgets" },
 		payload: {} as Record<string, unknown>,
+		eventName: "pull_request",
+		// Mirrors @actions/github's real Context.issue getter:
+		// (payload.issue || payload.pull_request || payload).number
+		get issue() {
+			const payload = this.payload as {
+				issue?: { number: number };
+				pull_request?: { number: number };
+				number?: number;
+			};
+			const source = payload.issue ?? payload.pull_request ?? payload;
+			return { owner: "acme", repo: "widgets", number: source.number };
+		},
 	},
 	getOctokit: vi.fn(),
 }));
@@ -83,6 +95,7 @@ function outputCalls(name: string) {
 beforeEach(() => {
 	vi.clearAllMocks();
 	setInputs();
+	githubState.context.eventName = "pull_request";
 	githubState.context.payload = {
 		pull_request: {
 			title: "default title",
@@ -268,6 +281,67 @@ describe("run", () => {
 		setInputs({ "search-in": "title,body", "comment-on-failure": "false" });
 		await run();
 		expect(octokit.paginate).not.toHaveBeenCalled();
+	});
+
+	describe("issue_comment events", () => {
+		it("skips (no-op) when the comment is on a plain issue, not a pull request", async () => {
+			githubState.context.eventName = "issue_comment";
+			githubState.context.payload = {
+				issue: { number: 5 },
+				comment: { body: "just a regular comment" },
+			};
+
+			await run();
+
+			expect(core.setFailed).not.toHaveBeenCalled();
+			expect(core.info).toHaveBeenCalledWith(
+				expect.stringMatching(/not on a pull request/),
+			);
+			expect(extractLinearIssueMock).not.toHaveBeenCalled();
+		});
+
+		it("skips (no-op) when the triggering comment is this action's own", async () => {
+			githubState.context.eventName = "issue_comment";
+			githubState.context.payload = {
+				issue: { number: 5, pull_request: { url: "..." } },
+				comment: { body: "old message\n\n<!-- verify-linked-linear-issue -->" },
+			};
+
+			await run();
+
+			expect(core.setFailed).not.toHaveBeenCalled();
+			expect(core.info).toHaveBeenCalledWith(
+				expect.stringMatching(/this action's own comment/),
+			);
+			expect(extractLinearIssueMock).not.toHaveBeenCalled();
+		});
+
+		it("resolves the PR via the REST API using context.issue.number when triggered by a real comment", async () => {
+			githubState.context.eventName = "issue_comment";
+			githubState.context.payload = {
+				issue: { number: 5, pull_request: { url: "..." } },
+				comment: { body: "Linked to ENG-1" },
+			};
+			const octokit = fakeOctokit();
+			octokit.rest.pulls.get.mockResolvedValue({
+				data: { title: "ENG-1 fix", body: "desc", head: { ref: "eng-1" } },
+			});
+			githubState.getOctokit.mockReturnValue(octokit);
+			extractLinearIssueMock.mockReturnValue({
+				found: true,
+				issueId: "ENG-1",
+				source: "comments",
+			});
+
+			await run();
+
+			expect(octokit.rest.pulls.get).toHaveBeenCalledWith({
+				owner: "acme",
+				repo: "widgets",
+				pull_number: 5,
+			});
+			expect(core.setFailed).not.toHaveBeenCalled();
+		});
 	});
 
 	describe("PR comments", () => {
