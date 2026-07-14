@@ -1,4 +1,4 @@
-import { type LinearClient, LinearError, LinearErrorType } from "@linear/sdk";
+import { LinearError, LinearErrorType } from "@linear/sdk";
 
 export interface VerifyResult {
 	exists: boolean;
@@ -25,9 +25,39 @@ export class LinearApiError extends Error {
 	}
 }
 
-export type IssueClient = Pick<LinearClient, "issue">;
+export interface IssueQueryData {
+	issue: {
+		identifier: string;
+		title: string;
+		url: string;
+		state: { name: string; type: string } | null;
+	} | null;
+}
+
+export type RawRequester = {
+	client: {
+		rawRequest<Data, Vars extends Record<string, unknown>>(
+			document: string,
+			variables?: Vars,
+		): Promise<{ data?: Data }>;
+	};
+};
 
 const VERIFY_TIMEOUT_MS = 10_000;
+
+const ISSUE_QUERY = /* GraphQL */ `
+	query VerifyIssue($id: String!) {
+		issue(id: $id) {
+			identifier
+			title
+			url
+			state {
+				name
+				type
+			}
+		}
+	}
+`;
 
 class VerifyTimeoutError extends Error {}
 
@@ -69,32 +99,31 @@ function classifyErrorType(
 /**
  * Verifies a Linear issue identifier exists via the official @linear/sdk.
  *
- * Not-found detection is inferred from reading the SDK's internals rather than
- * documented behavior (Linear's GraphQL not-found response shape is unconfirmed):
- * a GraphQL-level "no such issue" error surfaces as a `LinearError` (most likely
- * typed `InvalidInput`), while a `{ issue: null }` response with no GraphQL errors
- * makes the SDK throw an unwrapped TypeError while building the Issue object from
- * null data. Both are treated as "not found" here. Confirm with a live smoke test
- * against a real API key and adjust if Linear's actual behavior differs.
+ * Not-found detection is deterministic: a raw GraphQL response with
+ * `data.issue === null`, or an explicit not-found GraphQL error, is reported as
+ * not found. The manually dispatched Linear API smoke-test workflow is the living
+ * confirmation of the API's behavior.
  */
 export async function verifyLinearIssue(
 	identifier: string,
-	client: IssueClient,
+	requester: RawRequester,
 ): Promise<VerifyResult> {
 	try {
-		const issue = await withTimeout(
-			client.issue(identifier),
+		const response = await withTimeout(
+			requester.client.rawRequest<IssueQueryData, { id: string }>(ISSUE_QUERY, {
+				id: identifier,
+			}),
 			VERIFY_TIMEOUT_MS,
 		);
-		if (!issue?.id) {
+		const issue = response.data?.issue;
+		if (!issue) {
 			return { exists: false };
 		}
-		const state = await issue.state;
 		return {
 			exists: true,
 			title: issue.title,
-			stateName: state?.name,
-			stateType: state?.type,
+			stateName: issue.state?.name,
+			stateType: issue.state?.type,
 			url: issue.url,
 		};
 	} catch (error) {
@@ -102,14 +131,17 @@ export async function verifyLinearIssue(
 			throw new LinearApiError("timeout", error.message);
 		}
 		if (error instanceof LinearError) {
+			const kind = classifyErrorType(error.type);
+			if (
+				(error.type === LinearErrorType.InvalidInput || kind === "unknown") &&
+				/not found|could not find|entity not found/i.test(error.message)
+			) {
+				return { exists: false };
+			}
 			if (error.type === LinearErrorType.InvalidInput) {
 				return { exists: false };
 			}
-			throw new LinearApiError(classifyErrorType(error.type), error.message);
-		}
-		if (error instanceof TypeError) {
-			// Unwrapped null-data construction failure — see doc comment above.
-			return { exists: false };
+			throw new LinearApiError(kind, error.message);
 		}
 		throw new LinearApiError(
 			"unknown",

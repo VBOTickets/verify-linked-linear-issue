@@ -1,0 +1,35 @@
+name: Linear API Smoke Test
+
+on:
+  workflow_dispatch:
+    inputs:
+      existing-issue-id:
+        description: "A Linear issue identifier that exists in the workspace (e.g. ENG-1)"
+        required: true
+      missing-issue-id:
+        description: "An identifier that does not exist (e.g. ENG-999999)"
+        required: true
+        default: "ZZZQ-999999"
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.9.0
+          cache: true
+
+      - run: pnpm install --frozen-lockfile
+
+      - name: Run live smoke test
+        env:
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
+          LINEAR_SMOKE_EXISTING: ${{ inputs.existing-issue-id }}
+          LINEAR_SMOKE_MISSING: ${{ inputs.missing-issue-id }}
+        run: pnpm vitest run src/linear-client.live.test.ts
