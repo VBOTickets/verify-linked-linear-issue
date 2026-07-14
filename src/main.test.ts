@@ -298,6 +298,27 @@ describe("run", () => {
 		expect(octokit.paginate).not.toHaveBeenCalled();
 	});
 
+	it("excludes this action's marker comment from issue extraction", async () => {
+		const octokit = fakeOctokit();
+		octokit.paginate.mockResolvedValue([
+			{
+				id: 99,
+				body: "Add an identifier like `ENG-123` — for example in the title (`ENG-123: your PR title`) — or link the issue directly in Linear.\n\n<!-- verify-linked-linear-issue -->",
+			},
+			{ id: 100, body: "Linked to ENG-456" },
+		]);
+		githubState.getOctokit.mockReturnValue(octokit);
+		extractLinearIssueMock.mockReturnValue({ found: false });
+		setInputs({ "search-in": "comments", "comment-on-failure": "false" });
+
+		await run();
+
+		expect(extractLinearIssueMock).toHaveBeenCalledWith(
+			expect.objectContaining({ comments: ["Linked to ENG-456"] }),
+			expect.anything(),
+		);
+	});
+
 	describe("issue_comment events", () => {
 		it("skips (no-op) when the comment is on a plain issue, not a pull request", async () => {
 			githubState.context.eventName = "issue_comment";

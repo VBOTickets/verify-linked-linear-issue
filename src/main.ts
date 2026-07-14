@@ -67,7 +67,9 @@ async function resolvePullRequestData(
 				per_page: 100,
 			},
 		);
-		comments = commentList.map((comment) => comment.body ?? "");
+		comments = commentList
+			.filter((comment) => !isOwnMarkerComment(comment.body))
+			.map((comment) => comment.body ?? "");
 	}
 
 	return { number, headSha, title, body, branch, comments };
