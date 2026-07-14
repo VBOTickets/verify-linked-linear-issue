@@ -9,6 +9,7 @@ export const ALL_SOURCES: readonly Source[] = [
 
 export interface PullRequestData {
 	number: number;
+	headSha: string;
 	title: string;
 	body: string;
 	branch: string;
@@ -35,4 +36,6 @@ export interface ActionInputs {
 	failIfNotFound: boolean;
 	failOnVerificationError: boolean;
 	commentOnFailure: boolean;
+	updateCommitStatus: boolean;
+	statusContext: string;
 }
