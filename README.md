@@ -107,8 +107,6 @@ tokens such as `ISO-8601`, `UTC-8`, or `CVE-2024`. A small built-in denylist (`I
 to your workspace's real team keys is the most precise option and bypasses the denylist
 entirely.
 
-TESTING TESTING 123
-
 ## Development
 
 ```sh
