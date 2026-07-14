@@ -149086,6 +149086,8 @@ function parseInputs(raw) {
         failIfNotFound: parseBoolean(raw.failIfNotFound, true),
         failOnVerificationError: parseBoolean(raw.failOnVerificationError, false),
         commentOnFailure: parseBoolean(raw.commentOnFailure, true),
+        updateCommitStatus: parseBoolean(raw.updateCommitStatus, true),
+        statusContext: raw.statusContext.trim() || "Verify Linked Linear Issue",
     };
 }
 
@@ -149171,7 +149173,37 @@ async function verifyLinearIssue(identifier, client) {
     }
 }
 
+;// CONCATENATED MODULE: ./src/status.ts
+const MAX_DESCRIPTION_LENGTH = 140;
+function truncate(description) {
+    return description.length > MAX_DESCRIPTION_LENGTH
+        ? `${description.slice(0, MAX_DESCRIPTION_LENGTH - 1)}…`
+        : description;
+}
+/**
+ * Sets a commit status on the PR's actual head SHA, using the classic Statuses API.
+ *
+ * This exists because GitHub Actions' own implicit "job result -> check on the PR"
+ * behavior only works when the triggering event carries a head SHA (pull_request,
+ * push). Events like issue_comment don't, so a job triggered that way gets an
+ * unrelated check run attached to the default branch instead of the PR. Explicitly
+ * targeting the PR's real head SHA here keeps one consistent, correctly-attached
+ * status across every trigger type.
+ */
+async function setCommitStatus(octokit, target, state, description, context, targetUrl) {
+    await octokit.rest.repos.createCommitStatus({
+        owner: target.owner,
+        repo: target.repo,
+        sha: target.sha,
+        state,
+        description: truncate(description),
+        context,
+        target_url: targetUrl,
+    });
+}
+
 ;// CONCATENATED MODULE: ./src/main.ts
+
 
 
 
@@ -149186,11 +149218,13 @@ async function resolvePullRequestData(octokit, inputs) {
     let body;
     let branch;
     let number;
+    let headSha;
     if (eventPullRequest) {
         title = eventPullRequest.title ?? "";
         body = eventPullRequest.body ?? "";
         branch = eventPullRequest.head?.ref ?? "";
         number = eventPullRequest.number;
+        headSha = eventPullRequest.head?.sha ?? "";
     }
     else {
         // Not a pull_request event (e.g. issue_comment) — resolve the PR number from
@@ -149209,6 +149243,7 @@ async function resolvePullRequestData(octokit, inputs) {
         body = response.data.body ?? "";
         branch = response.data.head.ref ?? "";
         number = pullRequestNumber;
+        headSha = response.data.head.sha ?? "";
     }
     let comments = [];
     if (inputs.searchIn.includes("comments")) {
@@ -149220,7 +149255,7 @@ async function resolvePullRequestData(octokit, inputs) {
         });
         comments = commentList.map((comment) => comment.body ?? "");
     }
-    return { number, title, body, branch, comments };
+    return { number, headSha, title, body, branch, comments };
 }
 async function run() {
     try {
@@ -149244,6 +149279,8 @@ async function run() {
             failIfNotFound: getInput("fail-if-not-found"),
             failOnVerificationError: getInput("fail-on-verification-error"),
             commentOnFailure: getInput("comment-on-failure"),
+            updateCommitStatus: getInput("update-commit-status"),
+            statusContext: getInput("status-context"),
         });
         if (inputs.linearApiKey) {
             core_setSecret(inputs.linearApiKey);
@@ -149269,6 +149306,23 @@ async function run() {
                 warning(`Failed to update PR comment: ${error instanceof Error ? error.message : String(error)}`);
             }
         };
+        // Explicitly set a commit status on the PR's real head SHA. GitHub Actions'
+        // own implicit "job result -> check on the PR" behavior only attaches
+        // correctly when the triggering event carries a head SHA (pull_request,
+        // push) — issue_comment doesn't, so relying on that alone leaves the PR's
+        // check stuck on a stale result. This keeps one consistent status across
+        // every trigger type.
+        const reportStatus = async (state, description, targetUrl) => {
+            if (!inputs.updateCommitStatus || !pullRequest.headSha) {
+                return;
+            }
+            try {
+                await setCommitStatus(octokit, { ...github_context.repo, sha: pullRequest.headSha }, state, description, inputs.statusContext, targetUrl);
+            }
+            catch (error) {
+                warning(`Failed to update commit status: ${error instanceof Error ? error.message : String(error)}`);
+            }
+        };
         const extraction = extractLinearIssue(pullRequest, {
             searchIn: inputs.searchIn,
             teamKeys: inputs.teamKeys,
@@ -149288,6 +149342,7 @@ async function run() {
                 warning(message);
             }
             await safeComment(() => upsertFailureComment(octokit, commentTarget, buildNotFoundMessage()));
+            await reportStatus(inputs.failIfNotFound ? "failure" : "success", message);
             return;
         }
         setOutput("issue-id", extraction.issueId);
@@ -149295,26 +149350,31 @@ async function run() {
         info(`Found Linear issue reference ${extraction.issueId} in ${extraction.source}.`);
         if (!inputs.linearApiKey) {
             await safeComment(() => deleteMarkerCommentIfExists(octokit, commentTarget));
+            await reportStatus("success", `Linear issue ${extraction.issueId} referenced in ${extraction.source}.`);
             return;
         }
         const linearClient = new LinearClient({ apiKey: inputs.linearApiKey });
         try {
             const verification = await verifyLinearIssue(extraction.issueId, linearClient);
             if (!verification.exists) {
-                setFailed(`Linear issue ${extraction.issueId} was matched in the pull request's ${extraction.source} but does not exist in Linear.`);
+                const notExistMessage = `Linear issue ${extraction.issueId} was matched in the pull request's ${extraction.source} but does not exist in Linear.`;
+                setFailed(notExistMessage);
                 await safeComment(() => upsertFailureComment(octokit, commentTarget, buildNotExistMessage(extraction.issueId, extraction.source)));
+                await reportStatus("failure", notExistMessage);
                 return;
             }
             setOutput("verified", true);
             setOutput("issue-url", verification.url ?? "");
             info(`Verified Linear issue ${extraction.issueId}: ${verification.title ?? ""}`);
             await safeComment(() => deleteMarkerCommentIfExists(octokit, commentTarget));
+            await reportStatus("success", `Linear issue ${extraction.issueId} verified.`, verification.url);
         }
         catch (error) {
             if (error instanceof LinearApiError) {
                 const message = `Failed to verify Linear issue ${extraction.issueId} via the Linear API (${error.kind}): ${error.message}`;
                 if (inputs.failOnVerificationError) {
                     setFailed(message);
+                    await reportStatus("failure", message);
                 }
                 else {
                     warning(message);

@@ -41,6 +41,14 @@ inputs:
     description: "Post a PR comment explaining why the check failed (no issue found, or the matched issue doesn't exist in Linear). Uses a hidden marker to find and update its own prior comment instead of posting a new one each run, and removes it once the issue is found/verified. Requires pull-requests: write."
     required: false
     default: "true"
+  update-commit-status:
+    description: "Explicitly set a commit status on the PR's head SHA reflecting the result. This is what makes issue_comment-triggered runs (e.g. Linear's linkback comment) actually update the PR's check, since GitHub Actions' own implicit job-status behavior only attaches correctly for events that carry a head SHA (pull_request, push). Requires statuses: write."
+    required: false
+    default: "true"
+  status-context:
+    description: "The context name shown for the commit status set by update-commit-status."
+    required: false
+    default: "Verify Linked Linear Issue"
 
 outputs:
   found:

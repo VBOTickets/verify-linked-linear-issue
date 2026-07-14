@@ -20,6 +20,7 @@ permissions:
   contents: read
   pull-requests: write
   issues: read
+  statuses: write
 
 jobs:
   verify:
@@ -44,19 +45,29 @@ something else (a new commit, a title edit) happens to rerun it. `issue_comment`
 fires for comments on plain issues and for this action's own comments — no workflow-level
 guard is needed for that, the action detects and skips both cases itself.
 
+`issue_comment` events don't carry a head SHA the way `pull_request`/`push` events do
+(comments belong to an issue/PR *number*, not a commit), so GitHub Actions' own implicit
+"job result becomes the check shown on the PR" behavior doesn't attach correctly for
+runs triggered that way — you'd see a new, disconnected check appear rather than the
+PR's existing check updating. To fix that, the action resolves the PR's real head SHA
+itself and explicitly sets a commit status against it (see `update-commit-status`
+below), so the same status updates correctly no matter which event triggered the run.
+
 `pull-requests: write` is needed by default for the PR comment feature (see below) and
 for the fallback `pulls.get` call on non-`pull_request` triggers; downgrade it to
 `pull-requests: read` if you set `comment-on-failure: false`. `issues: read` is only
-needed to list PR comments when `comments` is included in `search-in`. The common case
-of a `pull_request`-triggered run with `search-in` limited to `title,body,branch` and
-`comment-on-failure: false` needs no extra permissions at all.
+needed to list PR comments when `comments` is included in `search-in`. `statuses: write`
+is needed for the commit status described above; omit it only if you set
+`update-commit-status: false`. The common case of a `pull_request`-triggered run with
+`search-in` limited to `title,body,branch` and both `comment-on-failure` and
+`update-commit-status` set to `false` needs no extra permissions at all.
 
 ## Inputs
 
 | Name | Default | Description |
 | --- | --- | --- |
 | `github-token` | `${{ github.token }}` | Token used to fetch PR data and comments when the triggering event's payload doesn't already contain them. |
-| `pull-request-number` | `${{ github.event.pull_request.number }}` | PR number to check. Required if triggered by a non-`pull_request` event. |
+| `pull-request-number` | `""` | PR number to check. By default resolved automatically from the triggering `pull_request` or `issue_comment` event; only set this to override that for other trigger types. |
 | `linear-api-key` | `""` | Linear API key. When set, the matched issue is confirmed to exist via the Linear API. Pass via a secret. |
 | `search-in` | `title,body,branch,comments` | Comma-separated PR fields to search, in priority order (first match wins). |
 | `team-keys` | `""` | Comma-separated allow-list of Linear team-key prefixes (e.g. `ENG,DATA`). Recommended for precision — see [False positives](#false-positives) below. |
@@ -64,6 +75,8 @@ of a `pull_request`-triggered run with `search-in` limited to `title,body,branch
 | `fail-if-not-found` | `true` | Fail the action if no Linear issue reference is found. |
 | `fail-on-verification-error` | `false` | Fail the action if the Linear API call itself errors (network/auth/rate-limit). An issue confirmed not to exist always fails regardless of this setting. |
 | `comment-on-failure` | `true` | Post a PR comment explaining why the check failed. See [PR comments](#pr-comments) below. |
+| `update-commit-status` | `true` | Explicitly set a commit status on the PR's head SHA reflecting the result — needed for `issue_comment`-triggered runs to actually update the PR's check (see above). |
+| `status-context` | `"Verify Linked Linear Issue"` | The context name shown for the commit status set by `update-commit-status`. |
 
 ## Outputs
 

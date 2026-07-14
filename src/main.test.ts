@@ -64,6 +64,8 @@ const DEFAULT_INPUTS: Record<string, string> = {
 	"min-team-key-length": "",
 	"fail-if-not-found": "",
 	"fail-on-verification-error": "",
+	"update-commit-status": "",
+	"status-context": "",
 };
 
 function setInputs(overrides: Record<string, string> = {}) {
@@ -81,9 +83,18 @@ function fakeOctokit() {
 				updateComment: vi.fn().mockResolvedValue({}),
 				deleteComment: vi.fn().mockResolvedValue({}),
 			},
+			repos: {
+				createCommitStatus: vi.fn().mockResolvedValue({}),
+			},
 		},
 		paginate: vi.fn().mockResolvedValue([]),
 	};
+}
+
+function statusCalls(octokit: ReturnType<typeof fakeOctokit>) {
+	return octokit.rest.repos.createCommitStatus.mock.calls.map(
+		(call) => call[0],
+	);
 }
 
 function outputCalls(name: string) {
@@ -100,7 +111,7 @@ beforeEach(() => {
 		pull_request: {
 			title: "default title",
 			body: "default body",
-			head: { ref: "default-branch" },
+			head: { ref: "default-branch", sha: "sha-default" },
 			number: 42,
 		},
 	};
@@ -228,7 +239,11 @@ describe("run", () => {
 		setInputs({ "pull-request-number": "77" });
 		const octokit = fakeOctokit();
 		octokit.rest.pulls.get.mockResolvedValue({
-			data: { title: "ENG-9 fix", body: "desc", head: { ref: "eng-9" } },
+			data: {
+				title: "ENG-9 fix",
+				body: "desc",
+				head: { ref: "eng-9", sha: "sha-eng-9" },
+			},
 		});
 		githubState.getOctokit.mockReturnValue(octokit);
 		extractLinearIssueMock.mockReturnValue({
@@ -324,7 +339,11 @@ describe("run", () => {
 			};
 			const octokit = fakeOctokit();
 			octokit.rest.pulls.get.mockResolvedValue({
-				data: { title: "ENG-1 fix", body: "desc", head: { ref: "eng-1" } },
+				data: {
+					title: "ENG-1 fix",
+					body: "desc",
+					head: { ref: "eng-1", sha: "sha-eng-1" },
+				},
 			});
 			githubState.getOctokit.mockReturnValue(octokit);
 			extractLinearIssueMock.mockReturnValue({
@@ -424,6 +443,213 @@ describe("run", () => {
 			expect(core.warning).toHaveBeenCalledWith(
 				expect.stringMatching(/Failed to update PR comment/),
 			);
+		});
+	});
+
+	describe("commit status", () => {
+		it("sets a failure status when not found and fail-if-not-found is true", async () => {
+			const octokit = fakeOctokit();
+			githubState.getOctokit.mockReturnValue(octokit);
+			extractLinearIssueMock.mockReturnValue({ found: false });
+
+			await run();
+
+			expect(statusCalls(octokit)).toEqual([
+				expect.objectContaining({
+					owner: "acme",
+					repo: "widgets",
+					sha: "sha-default",
+					state: "failure",
+					context: "Verify Linked Linear Issue",
+				}),
+			]);
+		});
+
+		it("sets a success status when not found but fail-if-not-found is false", async () => {
+			const octokit = fakeOctokit();
+			githubState.getOctokit.mockReturnValue(octokit);
+			extractLinearIssueMock.mockReturnValue({ found: false });
+			setInputs({ "fail-if-not-found": "false" });
+
+			await run();
+
+			expect(statusCalls(octokit)).toEqual([
+				expect.objectContaining({ state: "success" }),
+			]);
+		});
+
+		it("sets a success status when found and no linear-api-key is set", async () => {
+			const octokit = fakeOctokit();
+			githubState.getOctokit.mockReturnValue(octokit);
+			extractLinearIssueMock.mockReturnValue({
+				found: true,
+				issueId: "ENG-1",
+				source: "title",
+			});
+
+			await run();
+
+			expect(statusCalls(octokit)).toEqual([
+				expect.objectContaining({ state: "success" }),
+			]);
+		});
+
+		it("sets a failure status when the matched issue is confirmed not to exist", async () => {
+			const octokit = fakeOctokit();
+			githubState.getOctokit.mockReturnValue(octokit);
+			setInputs({ "linear-api-key": "lin_api_test" });
+			extractLinearIssueMock.mockReturnValue({
+				found: true,
+				issueId: "ENG-1",
+				source: "title",
+			});
+			verifyLinearIssueMock.mockResolvedValue({ exists: false });
+
+			await run();
+
+			expect(statusCalls(octokit)).toEqual([
+				expect.objectContaining({ state: "failure" }),
+			]);
+		});
+
+		it("sets a success status with the issue url as target_url once verified", async () => {
+			const octokit = fakeOctokit();
+			githubState.getOctokit.mockReturnValue(octokit);
+			setInputs({ "linear-api-key": "lin_api_test" });
+			extractLinearIssueMock.mockReturnValue({
+				found: true,
+				issueId: "ENG-1",
+				source: "title",
+			});
+			verifyLinearIssueMock.mockResolvedValue({
+				exists: true,
+				url: "https://linear.app/acme/issue/ENG-1/fix",
+			});
+
+			await run();
+
+			expect(statusCalls(octokit)).toEqual([
+				expect.objectContaining({
+					state: "success",
+					target_url: "https://linear.app/acme/issue/ENG-1/fix",
+				}),
+			]);
+		});
+
+		it("does not set a status on an inconclusive verification error by default", async () => {
+			const octokit = fakeOctokit();
+			githubState.getOctokit.mockReturnValue(octokit);
+			setInputs({ "linear-api-key": "lin_api_test" });
+			extractLinearIssueMock.mockReturnValue({
+				found: true,
+				issueId: "ENG-1",
+				source: "title",
+			});
+			verifyLinearIssueMock.mockRejectedValue(
+				new FakeLinearApiError("network", "offline"),
+			);
+
+			await run();
+
+			expect(octokit.rest.repos.createCommitStatus).not.toHaveBeenCalled();
+		});
+
+		it("sets a failure status on a verification error when fail-on-verification-error is true", async () => {
+			const octokit = fakeOctokit();
+			githubState.getOctokit.mockReturnValue(octokit);
+			setInputs({
+				"linear-api-key": "lin_api_test",
+				"fail-on-verification-error": "true",
+			});
+			extractLinearIssueMock.mockReturnValue({
+				found: true,
+				issueId: "ENG-1",
+				source: "title",
+			});
+			verifyLinearIssueMock.mockRejectedValue(
+				new FakeLinearApiError("network", "offline"),
+			);
+
+			await run();
+
+			expect(statusCalls(octokit)).toEqual([
+				expect.objectContaining({ state: "failure" }),
+			]);
+		});
+
+		it("does not set a status when update-commit-status is false", async () => {
+			const octokit = fakeOctokit();
+			githubState.getOctokit.mockReturnValue(octokit);
+			extractLinearIssueMock.mockReturnValue({ found: false });
+			setInputs({ "update-commit-status": "false" });
+
+			await run();
+
+			expect(octokit.rest.repos.createCommitStatus).not.toHaveBeenCalled();
+		});
+
+		it("respects a custom status-context", async () => {
+			const octokit = fakeOctokit();
+			githubState.getOctokit.mockReturnValue(octokit);
+			extractLinearIssueMock.mockReturnValue({
+				found: true,
+				issueId: "ENG-1",
+				source: "title",
+			});
+			setInputs({ "status-context": "My Custom Context" });
+
+			await run();
+
+			expect(statusCalls(octokit)).toEqual([
+				expect.objectContaining({ context: "My Custom Context" }),
+			]);
+		});
+
+		it("does not let a status-setting failure override the actual check result", async () => {
+			const octokit = fakeOctokit();
+			octokit.rest.repos.createCommitStatus.mockRejectedValue(
+				new Error("no permission"),
+			);
+			githubState.getOctokit.mockReturnValue(octokit);
+			extractLinearIssueMock.mockReturnValue({ found: false });
+
+			await run();
+
+			expect(core.setFailed).toHaveBeenCalledTimes(1);
+			expect(core.setFailed.mock.calls[0][0]).toMatch(
+				/No Linear issue reference found/,
+			);
+			expect(core.warning).toHaveBeenCalledWith(
+				expect.stringMatching(/Failed to update commit status/),
+			);
+		});
+
+		it("uses the head sha resolved via the REST API fallback for issue_comment events", async () => {
+			githubState.context.eventName = "issue_comment";
+			githubState.context.payload = {
+				issue: { number: 5, pull_request: { url: "..." } },
+				comment: { body: "Linked to ENG-1" },
+			};
+			const octokit = fakeOctokit();
+			octokit.rest.pulls.get.mockResolvedValue({
+				data: {
+					title: "ENG-1 fix",
+					body: "desc",
+					head: { ref: "eng-1", sha: "sha-eng-1" },
+				},
+			});
+			githubState.getOctokit.mockReturnValue(octokit);
+			extractLinearIssueMock.mockReturnValue({
+				found: true,
+				issueId: "ENG-1",
+				source: "comments",
+			});
+
+			await run();
+
+			expect(statusCalls(octokit)).toEqual([
+				expect.objectContaining({ sha: "sha-eng-1", state: "success" }),
+			]);
 		});
 	});
 });

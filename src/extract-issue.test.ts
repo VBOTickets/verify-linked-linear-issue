@@ -5,6 +5,7 @@ import type { ExtractOptions, PullRequestData } from "./types";
 function pr(overrides: Partial<PullRequestData> = {}): PullRequestData {
 	return {
 		number: 1,
+		headSha: "abc123",
 		title: "",
 		body: "",
 		branch: "",

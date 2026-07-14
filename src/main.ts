@@ -11,6 +11,7 @@ import {
 import { extractLinearIssue } from "./extract-issue";
 import { parseInputs } from "./inputs";
 import { LinearApiError, verifyLinearIssue } from "./linear-client";
+import { type CommitStatusState, setCommitStatus } from "./status";
 import type { ActionInputs, PullRequestData } from "./types";
 
 type Octokit = ReturnType<typeof github.getOctokit>;
@@ -26,12 +27,14 @@ async function resolvePullRequestData(
 	let body: string;
 	let branch: string;
 	let number: number;
+	let headSha: string;
 
 	if (eventPullRequest) {
 		title = eventPullRequest.title ?? "";
 		body = eventPullRequest.body ?? "";
 		branch = eventPullRequest.head?.ref ?? "";
 		number = eventPullRequest.number;
+		headSha = eventPullRequest.head?.sha ?? "";
 	} else {
 		// Not a pull_request event (e.g. issue_comment) — resolve the PR number from
 		// the explicit input if given, otherwise from the triggering event itself via
@@ -50,6 +53,7 @@ async function resolvePullRequestData(
 		body = response.data.body ?? "";
 		branch = response.data.head.ref ?? "";
 		number = pullRequestNumber;
+		headSha = response.data.head.sha ?? "";
 	}
 
 	let comments: string[] = [];
@@ -66,7 +70,7 @@ async function resolvePullRequestData(
 		comments = commentList.map((comment) => comment.body ?? "");
 	}
 
-	return { number, title, body, branch, comments };
+	return { number, headSha, title, body, branch, comments };
 }
 
 export async function run(): Promise<void> {
@@ -92,6 +96,8 @@ export async function run(): Promise<void> {
 			failIfNotFound: core.getInput("fail-if-not-found"),
 			failOnVerificationError: core.getInput("fail-on-verification-error"),
 			commentOnFailure: core.getInput("comment-on-failure"),
+			updateCommitStatus: core.getInput("update-commit-status"),
+			statusContext: core.getInput("status-context"),
 		});
 
 		if (inputs.linearApiKey) {
@@ -125,6 +131,36 @@ export async function run(): Promise<void> {
 			}
 		};
 
+		// Explicitly set a commit status on the PR's real head SHA. GitHub Actions'
+		// own implicit "job result -> check on the PR" behavior only attaches
+		// correctly when the triggering event carries a head SHA (pull_request,
+		// push) — issue_comment doesn't, so relying on that alone leaves the PR's
+		// check stuck on a stale result. This keeps one consistent status across
+		// every trigger type.
+		const reportStatus = async (
+			state: CommitStatusState,
+			description: string,
+			targetUrl?: string,
+		): Promise<void> => {
+			if (!inputs.updateCommitStatus || !pullRequest.headSha) {
+				return;
+			}
+			try {
+				await setCommitStatus(
+					octokit,
+					{ ...github.context.repo, sha: pullRequest.headSha },
+					state,
+					description,
+					inputs.statusContext,
+					targetUrl,
+				);
+			} catch (error) {
+				core.warning(
+					`Failed to update commit status: ${error instanceof Error ? error.message : String(error)}`,
+				);
+			}
+		};
+
 		const extraction = extractLinearIssue(pullRequest, {
 			searchIn: inputs.searchIn,
 			teamKeys: inputs.teamKeys,
@@ -148,6 +184,10 @@ export async function run(): Promise<void> {
 			await safeComment(() =>
 				upsertFailureComment(octokit, commentTarget, buildNotFoundMessage()),
 			);
+			await reportStatus(
+				inputs.failIfNotFound ? "failure" : "success",
+				message,
+			);
 			return;
 		}
 
@@ -161,6 +201,10 @@ export async function run(): Promise<void> {
 			await safeComment(() =>
 				deleteMarkerCommentIfExists(octokit, commentTarget),
 			);
+			await reportStatus(
+				"success",
+				`Linear issue ${extraction.issueId} referenced in ${extraction.source}.`,
+			);
 			return;
 		}
 
@@ -172,9 +216,8 @@ export async function run(): Promise<void> {
 				linearClient,
 			);
 			if (!verification.exists) {
-				core.setFailed(
-					`Linear issue ${extraction.issueId} was matched in the pull request's ${extraction.source} but does not exist in Linear.`,
-				);
+				const notExistMessage = `Linear issue ${extraction.issueId} was matched in the pull request's ${extraction.source} but does not exist in Linear.`;
+				core.setFailed(notExistMessage);
 				await safeComment(() =>
 					upsertFailureComment(
 						octokit,
@@ -182,6 +225,7 @@ export async function run(): Promise<void> {
 						buildNotExistMessage(extraction.issueId, extraction.source),
 					),
 				);
+				await reportStatus("failure", notExistMessage);
 				return;
 			}
 			core.setOutput("verified", true);
@@ -192,11 +236,17 @@ export async function run(): Promise<void> {
 			await safeComment(() =>
 				deleteMarkerCommentIfExists(octokit, commentTarget),
 			);
+			await reportStatus(
+				"success",
+				`Linear issue ${extraction.issueId} verified.`,
+				verification.url,
+			);
 		} catch (error) {
 			if (error instanceof LinearApiError) {
 				const message = `Failed to verify Linear issue ${extraction.issueId} via the Linear API (${error.kind}): ${error.message}`;
 				if (inputs.failOnVerificationError) {
 					core.setFailed(message);
+					await reportStatus("failure", message);
 				} else {
 					core.warning(message);
 				}

@@ -11,6 +11,8 @@ export interface RawInputs {
 	failIfNotFound: string;
 	failOnVerificationError: string;
 	commentOnFailure: string;
+	updateCommitStatus: string;
+	statusContext: string;
 }
 
 function parseCommaList(value: string): string[] {
@@ -53,5 +55,7 @@ export function parseInputs(raw: RawInputs): ActionInputs {
 		failIfNotFound: parseBoolean(raw.failIfNotFound, true),
 		failOnVerificationError: parseBoolean(raw.failOnVerificationError, false),
 		commentOnFailure: parseBoolean(raw.commentOnFailure, true),
+		updateCommitStatus: parseBoolean(raw.updateCommitStatus, true),
+		statusContext: raw.statusContext.trim() || "Verify Linked Linear Issue",
 	};
 }
