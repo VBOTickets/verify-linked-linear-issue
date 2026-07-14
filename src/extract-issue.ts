@@ -6,11 +6,27 @@ import type {
 } from "./types";
 
 /**
- * Structurally valid-looking non-Linear tokens (ISO-8601, UTC-8, CVE-2024, GPT-4, ...)
+ * Structurally valid-looking non-Linear tokens (UTF-8, SHA-256, ISO-8601, CVE-2024, ...)
  * that would otherwise match the generic team-key pattern. Bypassed entirely when
  * `teamKeys` is set, since an explicit allow-list is already maximally precise.
  */
-const DEFAULT_DENYLIST = new Set(["ISO", "RFC", "UTC", "CVE", "GPT", "HTTP"]);
+const DEFAULT_DENYLIST = new Set([
+	"AES",
+	"COVID",
+	"CVE",
+	"GPT",
+	"HTTP",
+	"IEEE",
+	"ISO",
+	"MD",
+	"OAUTH",
+	"RFC",
+	"SHA",
+	"SSL",
+	"TLS",
+	"UTC",
+	"UTF",
+]);
 
 function escapeRegExp(value: string): string {
 	return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

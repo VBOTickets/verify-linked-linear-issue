@@ -67,7 +67,9 @@ async function resolvePullRequestData(
 				per_page: 100,
 			},
 		);
-		comments = commentList.map((comment) => comment.body ?? "");
+		comments = commentList
+			.filter((comment) => !isOwnMarkerComment(comment.body))
+			.map((comment) => comment.body ?? "");
 	}
 
 	return { number, headSha, title, body, branch, comments };
@@ -249,6 +251,15 @@ export async function run(): Promise<void> {
 					await reportStatus("failure", message);
 				} else {
 					core.warning(message);
+					// An identifier was found, so reconcile the visible PR state with
+					// this green result instead of leaving a stale failure behind.
+					await safeComment(() =>
+						deleteMarkerCommentIfExists(octokit, commentTarget),
+					);
+					await reportStatus(
+						"success",
+						`Linear issue ${extraction.issueId} referenced in ${extraction.source} (verification inconclusive: ${error.kind}).`,
+					);
 				}
 				return;
 			}

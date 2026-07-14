@@ -298,6 +298,27 @@ describe("run", () => {
 		expect(octokit.paginate).not.toHaveBeenCalled();
 	});
 
+	it("excludes this action's marker comment from issue extraction", async () => {
+		const octokit = fakeOctokit();
+		octokit.paginate.mockResolvedValue([
+			{
+				id: 99,
+				body: "Add an identifier like `ENG-123` — for example in the title (`ENG-123: your PR title`) — or link the issue directly in Linear.\n\n<!-- verify-linked-linear-issue -->",
+			},
+			{ id: 100, body: "Linked to ENG-456" },
+		]);
+		githubState.getOctokit.mockReturnValue(octokit);
+		extractLinearIssueMock.mockReturnValue({ found: false });
+		setInputs({ "search-in": "comments", "comment-on-failure": "false" });
+
+		await run();
+
+		expect(extractLinearIssueMock).toHaveBeenCalledWith(
+			expect.objectContaining({ comments: ["Linked to ENG-456"] }),
+			expect.anything(),
+		);
+	});
+
 	describe("issue_comment events", () => {
 		it("skips (no-op) when the comment is on a plain issue, not a pull request", async () => {
 			githubState.context.eventName = "issue_comment";
@@ -411,6 +432,30 @@ describe("run", () => {
 			expect(octokit.rest.issues.deleteComment).toHaveBeenCalledWith(
 				expect.objectContaining({ comment_id: 99 }),
 			);
+		});
+
+		it("deletes the marker comment on an inconclusive verification error by default", async () => {
+			const octokit = fakeOctokit();
+			octokit.paginate.mockResolvedValue([
+				{ id: 99, body: "old message\n\n<!-- verify-linked-linear-issue -->" },
+			]);
+			githubState.getOctokit.mockReturnValue(octokit);
+			setInputs({ "linear-api-key": "lin_api_test" });
+			extractLinearIssueMock.mockReturnValue({
+				found: true,
+				issueId: "ENG-1",
+				source: "title",
+			});
+			verifyLinearIssueMock.mockRejectedValue(
+				new FakeLinearApiError("network", "offline"),
+			);
+
+			await run();
+
+			expect(octokit.rest.issues.deleteComment).toHaveBeenCalledWith(
+				expect.objectContaining({ comment_id: 99 }),
+			);
+			expect(core.setFailed).not.toHaveBeenCalled();
 		});
 
 		it("does not touch PR comments when comment-on-failure is false", async () => {
@@ -536,7 +581,7 @@ describe("run", () => {
 			]);
 		});
 
-		it("does not set a status on an inconclusive verification error by default", async () => {
+		it("sets a success status with an inconclusive note on a verification error by default", async () => {
 			const octokit = fakeOctokit();
 			githubState.getOctokit.mockReturnValue(octokit);
 			setInputs({ "linear-api-key": "lin_api_test" });
@@ -551,7 +596,14 @@ describe("run", () => {
 
 			await run();
 
-			expect(octokit.rest.repos.createCommitStatus).not.toHaveBeenCalled();
+			expect(statusCalls(octokit)).toEqual([
+				expect.objectContaining({
+					state: "success",
+					description: expect.stringMatching(
+						/verification inconclusive: network/,
+					),
+				}),
+			]);
 		});
 
 		it("sets a failure status on a verification error when fail-on-verification-error is true", async () => {
