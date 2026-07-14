@@ -6,14 +6,18 @@ import {
 	UnknownLinearError,
 } from "@linear/sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type IssueClient, verifyLinearIssue } from "./linear-client";
+import { type RawRequester, verifyLinearIssue } from "./linear-client";
 
-function fakeClient(issue: unknown): IssueClient {
-	return { issue: vi.fn().mockResolvedValue(issue) } as unknown as IssueClient;
+function fakeClient(data: unknown): RawRequester {
+	return {
+		client: { rawRequest: vi.fn().mockResolvedValue({ data }) },
+	} as RawRequester;
 }
 
-function fakeClientRejecting(error: unknown): IssueClient {
-	return { issue: vi.fn().mockRejectedValue(error) } as unknown as IssueClient;
+function fakeClientRejecting(error: unknown): RawRequester {
+	return {
+		client: { rawRequest: vi.fn().mockRejectedValue(error) },
+	} as RawRequester;
 }
 
 describe("verifyLinearIssue", () => {
@@ -23,11 +27,12 @@ describe("verifyLinearIssue", () => {
 
 	it("resolves an existing issue with its title, state, and url", async () => {
 		const client = fakeClient({
-			id: "abc-uuid",
-			identifier: "ENG-123",
-			title: "Fix login bug",
-			url: "https://linear.app/acme/issue/ENG-123/fix-login-bug",
-			state: Promise.resolve({ name: "In Progress", type: "started" }),
+			issue: {
+				identifier: "ENG-123",
+				title: "Fix login bug",
+				url: "https://linear.app/acme/issue/ENG-123/fix-login-bug",
+				state: { name: "In Progress", type: "started" },
+			},
 		});
 
 		const result = await verifyLinearIssue("ENG-123", client);
@@ -41,7 +46,25 @@ describe("verifyLinearIssue", () => {
 		});
 	});
 
-	it("treats an InvalidInput error as not-found rather than throwing", async () => {
+	it("treats a null issue response as not-found", async () => {
+		const client = fakeClient({ issue: null });
+
+		const result = await verifyLinearIssue("BOGUS-99999", client);
+
+		expect(result).toEqual({ exists: false });
+	});
+
+	it("treats an InvalidInput not-found error as not-found rather than throwing", async () => {
+		const client = fakeClientRejecting(
+			new InvalidInputLinearError({ message: "Entity not found: Issue" }, []),
+		);
+
+		const result = await verifyLinearIssue("BOGUS-99999", client);
+
+		expect(result).toEqual({ exists: false });
+	});
+
+	it("treats a bare InvalidInput error as not-found", async () => {
 		const client = fakeClientRejecting(
 			new InvalidInputLinearError({ message: "invalid id" }, []),
 		);
@@ -51,14 +74,12 @@ describe("verifyLinearIssue", () => {
 		expect(result).toEqual({ exists: false });
 	});
 
-	it("treats an unwrapped TypeError (null-data construction) as not-found", async () => {
-		const client = fakeClientRejecting(
-			new TypeError("Cannot read properties of null (reading 'id')"),
-		);
+	it("classifies a TypeError as unknown", async () => {
+		const client = fakeClientRejecting(new TypeError("unexpected bug"));
 
-		const result = await verifyLinearIssue("BOGUS-99999", client);
-
-		expect(result).toEqual({ exists: false });
+		await expect(verifyLinearIssue("ENG-1", client)).rejects.toMatchObject({
+			kind: "unknown",
+		});
 	});
 
 	it("classifies an authentication error", async () => {
@@ -111,9 +132,9 @@ describe("verifyLinearIssue", () => {
 
 	it("classifies a hang as a timeout", async () => {
 		vi.useFakeTimers();
-		const client: IssueClient = {
-			issue: vi.fn(() => new Promise(() => {})),
-		} as unknown as IssueClient;
+		const client = {
+			client: { rawRequest: vi.fn(() => new Promise(() => {})) },
+		} as RawRequester;
 
 		const resultPromise = verifyLinearIssue("ENG-1", client);
 		const assertion = expect(resultPromise).rejects.toMatchObject({

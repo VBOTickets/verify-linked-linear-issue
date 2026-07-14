@@ -157,9 +157,30 @@ describe("extractLinearIssue", () => {
 			"CVE-2024",
 			"GPT-4",
 			"HTTP-2",
+			"UTF-8",
+			"SHA-256",
+			"AES-256",
+			"TLS-1",
+			"SSL-3",
+			"MD-5",
+			"IEEE-754",
+			"COVID-19",
+			"OAUTH-2",
 		])("rejects %s by default", (text) => {
 			const result = extractLinearIssue(pr({ title: text }), options());
 			expect(result.found).toBe(false);
+		});
+
+		it("skips a denylisted token and matches a real identifier later in the same text", () => {
+			const result = extractLinearIssue(
+				pr({ body: "Encode as UTF-8, fixes ENG-42" }),
+				options(),
+			);
+			expect(result).toEqual({
+				found: true,
+				issueId: "ENG-42",
+				source: "body",
+			});
 		});
 	});
 

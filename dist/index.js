@@ -148975,11 +148975,27 @@ async function deleteMarkerCommentIfExists(octokit, target) {
 
 ;// CONCATENATED MODULE: ./src/extract-issue.ts
 /**
- * Structurally valid-looking non-Linear tokens (ISO-8601, UTC-8, CVE-2024, GPT-4, ...)
+ * Structurally valid-looking non-Linear tokens (UTF-8, SHA-256, ISO-8601, CVE-2024, ...)
  * that would otherwise match the generic team-key pattern. Bypassed entirely when
  * `teamKeys` is set, since an explicit allow-list is already maximally precise.
  */
-const DEFAULT_DENYLIST = new Set(["ISO", "RFC", "UTC", "CVE", "GPT", "HTTP"]);
+const DEFAULT_DENYLIST = new Set([
+    "AES",
+    "COVID",
+    "CVE",
+    "GPT",
+    "HTTP",
+    "IEEE",
+    "ISO",
+    "MD",
+    "OAUTH",
+    "RFC",
+    "SHA",
+    "SSL",
+    "TLS",
+    "UTC",
+    "UTF",
+]);
 function escapeRegExp(value) {
     return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -149102,6 +149118,19 @@ class LinearApiError extends Error {
     }
 }
 const VERIFY_TIMEOUT_MS = 10_000;
+const ISSUE_QUERY = /* GraphQL */ `
+	query VerifyIssue($id: String!) {
+		issue(id: $id) {
+			identifier
+			title
+			url
+			state {
+				name
+				type
+			}
+		}
+	}
+`;
 class VerifyTimeoutError extends Error {
 }
 function withTimeout(promise, ms) {
@@ -149132,26 +149161,25 @@ function classifyErrorType(type) {
 /**
  * Verifies a Linear issue identifier exists via the official @linear/sdk.
  *
- * Not-found detection is inferred from reading the SDK's internals rather than
- * documented behavior (Linear's GraphQL not-found response shape is unconfirmed):
- * a GraphQL-level "no such issue" error surfaces as a `LinearError` (most likely
- * typed `InvalidInput`), while a `{ issue: null }` response with no GraphQL errors
- * makes the SDK throw an unwrapped TypeError while building the Issue object from
- * null data. Both are treated as "not found" here. Confirm with a live smoke test
- * against a real API key and adjust if Linear's actual behavior differs.
+ * Not-found detection is deterministic: a raw GraphQL response with
+ * `data.issue === null`, or an explicit not-found GraphQL error, is reported as
+ * not found. The manually dispatched Linear API smoke-test workflow is the living
+ * confirmation of the API's behavior.
  */
-async function verifyLinearIssue(identifier, client) {
+async function verifyLinearIssue(identifier, requester) {
     try {
-        const issue = await withTimeout(client.issue(identifier), VERIFY_TIMEOUT_MS);
-        if (!issue?.id) {
+        const response = await withTimeout(requester.client.rawRequest(ISSUE_QUERY, {
+            id: identifier,
+        }), VERIFY_TIMEOUT_MS);
+        const issue = response.data?.issue;
+        if (!issue) {
             return { exists: false };
         }
-        const state = await issue.state;
         return {
             exists: true,
             title: issue.title,
-            stateName: state?.name,
-            stateType: state?.type,
+            stateName: issue.state?.name,
+            stateType: issue.state?.type,
             url: issue.url,
         };
     }
@@ -149160,14 +149188,15 @@ async function verifyLinearIssue(identifier, client) {
             throw new LinearApiError("timeout", error.message);
         }
         if (error instanceof LinearError) {
+            const kind = classifyErrorType(error.type);
+            if ((error.type === LinearErrorType.InvalidInput || kind === "unknown") &&
+                /not found|could not find|entity not found/i.test(error.message)) {
+                return { exists: false };
+            }
             if (error.type === LinearErrorType.InvalidInput) {
                 return { exists: false };
             }
-            throw new LinearApiError(classifyErrorType(error.type), error.message);
-        }
-        if (error instanceof TypeError) {
-            // Unwrapped null-data construction failure — see doc comment above.
-            return { exists: false };
+            throw new LinearApiError(kind, error.message);
         }
         throw new LinearApiError("unknown", error instanceof Error ? error.message : String(error));
     }
@@ -149253,7 +149282,9 @@ async function resolvePullRequestData(octokit, inputs) {
             issue_number: number,
             per_page: 100,
         });
-        comments = commentList.map((comment) => comment.body ?? "");
+        comments = commentList
+            .filter((comment) => !isOwnMarkerComment(comment.body))
+            .map((comment) => comment.body ?? "");
     }
     return { number, headSha, title, body, branch, comments };
 }
@@ -149378,6 +149409,10 @@ async function run() {
                 }
                 else {
                     warning(message);
+                    // An identifier was found, so reconcile the visible PR state with
+                    // this green result instead of leaving a stale failure behind.
+                    await safeComment(() => deleteMarkerCommentIfExists(octokit, commentTarget));
+                    await reportStatus("success", `Linear issue ${extraction.issueId} referenced in ${extraction.source} (verification inconclusive: ${error.kind}).`);
                 }
                 return;
             }

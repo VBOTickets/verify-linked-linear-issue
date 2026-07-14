@@ -12,6 +12,10 @@ permissions:
   issues: read
   statuses: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     name: Pull Request Issue
@@ -24,10 +28,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          # issue_comment doesn't check out the PR by default (it checks out main) —
-          # only this local-path (`uses: ./`) dogfood setup needs this; consumers
-          # referencing a published release don't need a checkout step at all.
-          ref: ${{ github.event.pull_request.head.ref || format('refs/pull/{0}/head', github.event.issue.number) }}
+          # pull_request events dogfood the PR's own copy of the action (fork PRs
+          # get no secrets and a read-only token on this event, so that is safe).
+          # issue_comment events run in base-repo context WITH secrets, so they
+          # must ALWAYS execute the trusted default-branch copy — checking out the
+          # PR head here would run PR-author-controlled dist/index.js with secrets.
+          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.ref }}
 
       - name: Verify linked Linear issue
         uses: ./

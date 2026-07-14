@@ -73,7 +73,7 @@ is needed for the commit status described above; omit it only if you set
 | `team-keys` | `""` | Comma-separated allow-list of Linear team-key prefixes (e.g. `ENG,DATA`). Recommended for precision — see [False positives](#false-positives) below. |
 | `min-team-key-length` | `2` | Minimum letters in a team-key prefix when `team-keys` isn't set. |
 | `fail-if-not-found` | `true` | Fail the action if no Linear issue reference is found. |
-| `fail-on-verification-error` | `false` | Fail the action if the Linear API call itself errors (network/auth/rate-limit). An issue confirmed not to exist always fails regardless of this setting. |
+| `fail-on-verification-error` | `false` | Fail the action if the Linear API call itself errors (network/auth/rate-limit). An issue confirmed not to exist always fails regardless of this setting. On an inconclusive error, the commit status is set to success with a "verification inconclusive" description, so a stale failure never lingers. |
 | `comment-on-failure` | `true` | Post a PR comment explaining why the check failed. See [PR comments](#pr-comments) below. |
 | `update-commit-status` | `true` | Explicitly set a commit status on the PR's head SHA reflecting the result — needed for `issue_comment`-triggered runs to actually update the PR's check (see above). |
 | `status-context` | `"Verify Linked Linear Issue"` | The context name shown for the commit status set by `update-commit-status`. |
@@ -95,19 +95,26 @@ PR explaining why the check failed — either no Linear issue reference was foun
 the matched identifier doesn't correspond to a real Linear issue — along with a
 concrete suggestion for how to fix it. The comment carries a hidden marker so later
 runs update that same comment instead of piling up a new one on every push, and it's
-automatically deleted once the issue is found (and verified, if `linear-api-key` is
-set). A failure to post or delete the comment (e.g. missing `pull-requests: write`)
+automatically deleted once an issue reference is found, including when verification
+is inconclusive (a Linear API error with `fail-on-verification-error: false`). A
+failure to post or delete the comment (e.g. missing `pull-requests: write`)
 never affects the check's actual pass/fail result — it's only ever logged as a warning.
 
 ## False positives
 
 The identifier pattern (`ENG-123`-shaped) also matches structurally similar non-Linear
-tokens such as `ISO-8601`, `UTC-8`, or `CVE-2024`. A small built-in denylist (`ISO`,
-`RFC`, `UTC`, `CVE`, `GPT`, `HTTP`) filters out the common cases, but setting `team-keys`
-to your workspace's real team keys is the most precise option and bypasses the denylist
+tokens such as `ISO-8601`, `UTC-8`, or `CVE-2024`. A small built-in denylist (`AES`,
+`COVID`, `CVE`, `GPT`, `HTTP`, `IEEE`, `ISO`, `MD`, `OAUTH`, `RFC`, `SHA`, `SSL`,
+`TLS`, `UTC`, `UTF`) filters out the common cases, but setting `team-keys` to your
+workspace's real team keys is the most precise option and bypasses the denylist
 entirely.
 
 ## Development
+
+To confirm Linear API behavior against a real workspace, dispatch the smoke test
+with `gh workflow run linear-smoke.yml -f existing-issue-id=ENG-1`; it requires the
+`LINEAR_API_KEY` repository secret and a bogus issue ID can be supplied with
+`-f missing-issue-id=ZZZQ-999999`.
 
 ```sh
 pnpm install
